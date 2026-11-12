@@ -1,0 +1,164 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"net"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"lanchat/internal/chat"
+	"lanchat/internal/discovery"
+	"lanchat/internal/filetransfer"
+	"lanchat/internal/ui"
+)
+
+type appHandler struct {
+	discoveryService *discovery.Service
+	chatManager      *chat.Manager
+	downloadDir      string
+}
+
+func (a *appHandler) ListPeers() {
+	peers := a.discoveryService.GetOnlinePeers()
+	if len(peers) == 0 {
+		ui.PrintAsync("[System] Không có peer nào khác đang online trong mạng LAN.")
+		return
+	}
+	ui.PrintAsync("[System] Danh sách peer online:")
+	for i, p := range peers {
+		ui.PrintAsync("  [%d] %s (%s:%d) [%s]", i+1, p.Name, p.IP, p.TCPPort, p.Status)
+	}
+}
+
+func (a *appHandler) StartChat(target string) {
+	peers := a.discoveryService.GetOnlinePeers()
+	var selected *discovery.Peer
+	for _, p := range peers {
+		if p.Name == target {
+			selected = &p
+			break
+		}
+	}
+
+	if selected == nil {
+		ui.PrintAsync("[System] Không tìm thấy peer có tên: %s", target)
+		return
+	}
+
+	ui.PrintAsync("[System] Đang kết nối tới %s (%s:%d)...", selected.Name, selected.IP, selected.TCPPort)
+	if err := a.chatManager.ConnectAndChat(*selected); err != nil {
+		ui.PrintAsync("[Error] Không thể kết nối chat: %v", err)
+	}
+}
+
+func (a *appHandler) SendMessage(text string) {
+	if err := a.chatManager.SendMessage(text); err != nil {
+		ui.PrintAsync("[Error] Gửi tin nhắn thất bại: %v", err)
+	}
+}
+
+func (a *appHandler) SendFile(filePath string) {
+	// TODO: Kiểm tra peer hiện tại đang chat và gọi filetransfer.SendFile
+	ui.PrintAsync("[System] Đang chuẩn bị gửi file: %s (chức năng đang hoàn thiện)", filePath)
+}
+
+func (a *appHandler) LeaveChat() {
+	a.chatManager.LeaveChat()
+	ui.PrintAsync("[System] Đã rời khỏi phiên chat.")
+}
+
+func (a *appHandler) SetStatus(status string) {
+	if status != "online" && status != "away" {
+		ui.PrintAsync("[Error] Trạng thái không hợp lệ. Chỉ chấp nhận 'online' hoặc 'away'.")
+		return
+	}
+	a.discoveryService.SetStatus(status)
+	ui.PrintAsync("[System] Đã đổi trạng thái sang: %s", status)
+}
+
+func main() {
+	nameFlag := flag.String("name", "", "Tên hiển thị của bạn trong mạng LAN (bắt buộc)")
+	portFlag := flag.Int("port", 5000, "Cổng TCP để nhận tin nhắn và file (mặc định: 5000)")
+	downloadDir := flag.String("downloads", "downloads", "Thư mục lưu file nhận được")
+	flag.Parse()
+
+	// 1. Kiểm tra tham số đầu vào
+	if *nameFlag == "" {
+		fmt.Println("Error: Vui lòng nhập tên hiển thị qua cờ --name")
+		fmt.Println("Ví dụ: go run . --name Alice --port 5000")
+		os.Exit(1)
+	}
+
+	if *portFlag <= 1024 || *portFlag > 65535 || *portFlag == 9999 {
+		fmt.Println("Error: Port TCP phải nằm trong khoảng 1025-65535 và khác 9999 (cổng UDP Discovery)")
+		os.Exit(1)
+	}
+
+	// 2. Đảm bảo thư mục downloads tồn tại
+	if err := os.MkdirAll(*downloadDir, 0755); err != nil {
+		fmt.Printf("Error tạo thư mục downloads: %v\n", err)
+		os.Exit(1)
+	}
+
+	fmt.Printf("=== Khởi động LAN Chat ===\n")
+	fmt.Printf("Tên: %s | TCP Port: %d | Thư mục nhận: %s\n", *nameFlag, *portFlag, *downloadDir)
+	fmt.Println("Gõ /help để xem các lệnh hỗ trợ hoặc /quit để thoát.")
+
+	// 3. Khởi tạo Chat Manager & callbacks
+	chatMgr := chat.NewManager(
+		*nameFlag,
+		func(sender, text string) {
+			ui.PrintAsync("[%s]: %s", sender, text)
+		},
+		func(conn net.Conn, filename string, size int64) {
+			ui.PrintAsync("[File] Đang nhận file %s (%d bytes)...", filename, size)
+			go func() {
+				err := filetransfer.HandleIncomingFile(conn, filename, size, *downloadDir, func(pct float64) {
+					ui.PrintAsync("[File] Tiến độ %s: %.1f%%", filename, pct)
+				})
+				if err != nil {
+					ui.PrintAsync("[File] Error nhận file %s: %v", filename, err)
+				} else {
+					ui.PrintAsync("[File] Đã nhận thành công file %s vào thư mục %s!", filename, *downloadDir)
+				}
+			}()
+		},
+	)
+
+	// 4. Khởi động TCP Server
+	if err := chatMgr.StartServer(*portFlag); err != nil {
+		fmt.Printf("Error khởi động TCP Server: %v\n", err)
+		os.Exit(1)
+	}
+
+	// 5. Khởi động Discovery Service
+	discoverySvc := discovery.NewService(*nameFlag, *portFlag)
+	if err := discoverySvc.Start(); err != nil {
+		fmt.Printf("Cảnh báo: Không thể khởi động UDP Discovery: %v\n", err)
+	}
+
+	// 6. Xử lý tắt ứng dụng (Graceful Shutdown)
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-sigChan
+		discoverySvc.Stop()
+		chatMgr.Stop()
+		fmt.Println("\nĐã dừng ứng dụng LAN Chat.")
+		os.Exit(0)
+	}()
+
+	// 7. Chạy giao diện dòng lệnh (CLI Loop)
+	handler := &appHandler{
+		discoveryService: discoverySvc,
+		chatManager:      chatMgr,
+		downloadDir:      *downloadDir,
+	}
+	ui.StartCLI(handler)
+
+	// Dọn dẹp trước khi thoát
+	discoverySvc.Stop()
+	chatMgr.Stop()
+}
