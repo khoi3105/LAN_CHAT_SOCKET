@@ -94,7 +94,7 @@ func TestEncodeMessage(t *testing.T) {
 			text: "Xin chào bạn! Tiếng Việt có dấu 🚀",
 			// "Xin chào bạn! Tiếng Việt có dấu 🚀" length in bytes:
 			// "Xin " (4) + "chào " (6) + "bạn! " (6) + "Tiếng " (7) + "Việt " (6) + "có " (3) + "dấu " (5) + "🚀" (4) = 41 bytes
-			want: "MSG|41|Xin chào bạn! Tiếng Việt có dấu 🚀",
+			want: "MSG|46|Xin chào bạn! Tiếng Việt có dấu 🚀",
 		},
 		{
 			name: "Multiline message",
