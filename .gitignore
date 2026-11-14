@@ -31,9 +31,13 @@ go.work.sum
 .idea/
 .vscode/
 
+# learning go dir
+learning/
+
 # Downloads directory (ignore downloaded files, keep folder)
 downloads/*
 !downloads/.gitkeep
 
 *.docx
 Instruct.md
+project_initialization_spec_for_antigravity.md
