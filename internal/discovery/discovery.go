@@ -28,7 +28,7 @@ type Service struct {
 	name     string
 	tcpPort  int
 	status   string
-	peers    map[string]Peer // key: Name hoặc IP
+	peers    map[string]Peer // key: Name
 	stopChan chan struct{}
 }
 
@@ -47,33 +47,35 @@ func NewService(name string, tcpPort int) *Service {
 func (s *Service) broadcastLoop() {
 	broadcastAddr, err := net.ResolveUDPAddr("udp4", fmt.Sprintf("255.255.255.255:%d", discoveryPort))
 	if err != nil {
-		fmt.Printf("[Broadcast] Lỗi resolve địa chỉ broadcast: %v\n", err)
 		return
 	}
 
 	conn, err := net.DialUDP("udp4", nil, broadcastAddr)
 	if err != nil {
-		fmt.Printf("[Broadcast] Lỗi kết nối UDP: %v\n", err)
 		return
 	}
 	defer conn.Close()
 
+	// Goroutine đóng socket khi tắt service
+	go func() {
+		<-s.stopChan
+		conn.Close()
+	}()
+
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 
-	// Hàm phụ để đóng gói và bắn tin
 	sendHello := func() {
 		s.mu.RLock()
 		currentStatus := s.status
 		s.mu.RUnlock()
 
 		msg := protocol.EncodeHello(s.name, s.tcpPort, currentStatus)
+		_ = conn.SetWriteDeadline(time.Now().Add(500 * time.Millisecond))
 		_, _ = conn.Write([]byte(msg))
 	}
 
-	// Bắn ngay 1 gói tin đầu tiên khi vừa bật app
 	sendHello()
-
 	for {
 		select {
 		case <-ticker.C:
@@ -85,26 +87,10 @@ func (s *Service) broadcastLoop() {
 }
 
 // listenLoop lắng nghe UDP cổng 9999 và cập nhật s.peers
-func (s *Service) listenLoop() {
-	// Cấu hình SO_REUSEADDR để nhiều terminal trên cùng 1 máy tính có thể mở chung cổng UDP 9999
-	lc := net.ListenConfig{
-		Control: func(network, address string, c syscall.RawConn) error {
-			return c.Control(func(fd uintptr) {
-				_ = syscall.SetsockoptInt(syscall.Handle(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1)
-			})
-		},
-	}
+func (s *Service) listenLoop(conn *net.UDPConn) {
+	defer conn.Close()
 
-	pc, err := lc.ListenPacket(context.Background(), "udp4", fmt.Sprintf(":%d", discoveryPort))
-	if err != nil {
-		fmt.Printf("[Listener] Lỗi lắng nghe UDP: %v\n", err)
-		return
-	}
-	defer pc.Close()
-
-	conn := pc.(*net.UDPConn)
-
-	// Khi ứng dụng gọi Stop(), s.stopChan đóng lại -> đóng conn để giải phóng ReadFromUDP
+	// Goroutine đóng conn khi ứng dụng dừng để unblock hàm ReadFromUDP
 	go func() {
 		<-s.stopChan
 		conn.Close()
@@ -112,38 +98,38 @@ func (s *Service) listenLoop() {
 
 	buf := make([]byte, 1024)
 	for {
-		// 1. Đọc gói tin UDP đến
 		n, remoteAddr, err := conn.ReadFromUDP(buf)
 		if err != nil {
 			select {
 			case <-s.stopChan:
 				return
 			default:
-				return
+				time.Sleep(10 * time.Millisecond)
+				continue
 			}
 		}
 
 		rawMsg := string(buf[:n])
 
-		// 2. Giải mã gói tin HELLO|<name>|<tcp_port>|<status>
+		// Giải mã gói tin HELLO|<name>|<tcp_port>|<status>
 		packet, err := protocol.DecodeHello(rawMsg)
 		if err != nil {
 			continue
 		}
 
-		// 3. Lọc bỏ gói tin do chính mình phát ra
+		// Lọc bỏ gói tin của chính mình
 		if packet.Name == s.name {
 			continue
 		}
 
-		// 4. Lưu / Cập nhật vào danh bạ an toàn luồng (Write Lock)
+		// Cập nhật vào danh bạ an toàn luồng
 		s.mu.Lock()
 		s.peers[packet.Name] = Peer{
 			Name:     packet.Name,
-			IP:       remoteAddr.IP.String(), // Lấy IP thực của máy gửi
+			IP:       remoteAddr.IP.String(), // Lấy IP của máy gửi
 			TCPPort:  packet.TCPPort,
 			Status:   packet.Status,
-			LastSeen: time.Now(),             // Cập nhật nhịp tim mới nhất
+			LastSeen: time.Now(),
 		}
 		s.mu.Unlock()
 	}
@@ -172,9 +158,26 @@ func (s *Service) cleanupLoop() {
 
 // Start begins the UDP broadcasting, listening, and cleanup goroutines.
 func (s *Service) Start() error {
+	lc := net.ListenConfig{
+		Control: func(network, address string, c syscall.RawConn) error {
+			return c.Control(func(fd uintptr) {
+				_ = syscall.SetsockoptInt(syscall.Handle(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1)
+			})
+		},
+	}
+
+	// Mở socket UDP ngay tại Start để báo lỗi cho main nếu cổng không thể mở
+	pc, err := lc.ListenPacket(context.Background(), "udp4", fmt.Sprintf(":%d", discoveryPort))
+	if err != nil {
+		return fmt.Errorf("không thể mở cổng lắng nghe UDP %d: %w", discoveryPort, err)
+	}
+
+	conn := pc.(*net.UDPConn)
+
 	go s.broadcastLoop()
-	go s.listenLoop()
+	go s.listenLoop(conn)
 	go s.cleanupLoop()
+
 	return nil
 }
 
