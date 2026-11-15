@@ -48,25 +48,48 @@ func NewService(name string, tcpPort int, onJoin func(p Peer), onLeave func(name
 	}
 }
 
-// broadcastLoop phát gói tin HELLO mỗi 3 giây đến 255.255.255.255:9999
+// getBroadcastTargets tìm tất cả địa chỉ broadcast khả dụng (cả toàn cầu 255.255.255.255 và từng card mạng con)
+// Giúp tránh lỗi gói tin bị đi nhầm vào card mạng ảo (VMware, VirtualBox, WSL) thay vì card Wi-Fi thật.
+func (s *Service) getBroadcastTargets() []*net.UDPAddr {
+	var targets []*net.UDPAddr
+	if global, err := net.ResolveUDPAddr("udp4", fmt.Sprintf("255.255.255.255:%d", discoveryPort)); err == nil {
+		targets = append(targets, global)
+	}
+
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return targets
+	}
+
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok || ipNet.IP.To4() == nil {
+				continue
+			}
+			ip := ipNet.IP.To4()
+			mask := ipNet.Mask
+			bcast := make(net.IP, 4)
+			for i := 0; i < 4; i++ {
+				bcast[i] = ip[i] | ^mask[i]
+			}
+			if addr, err := net.ResolveUDPAddr("udp4", fmt.Sprintf("%s:%d", bcast.String(), discoveryPort)); err == nil {
+				targets = append(targets, addr)
+			}
+		}
+	}
+	return targets
+}
+
+// broadcastLoop phát gói tin HELLO mỗi 3 giây đến tất cả dải mạng
 func (s *Service) broadcastLoop() {
-	broadcastAddr, err := net.ResolveUDPAddr("udp4", fmt.Sprintf("255.255.255.255:%d", discoveryPort))
-	if err != nil {
-		return
-	}
-
-	conn, err := net.DialUDP("udp4", nil, broadcastAddr)
-	if err != nil {
-		return
-	}
-	defer conn.Close()
-
-	// Goroutine đóng socket khi tắt service
-	go func() {
-		<-s.stopChan
-		conn.Close()
-	}()
-
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 
@@ -76,10 +99,20 @@ func (s *Service) broadcastLoop() {
 		s.mu.RUnlock()
 
 		msg := protocol.EncodeHello(s.name, s.tcpPort, currentStatus)
-		_ = conn.SetWriteDeadline(time.Now().Add(500 * time.Millisecond))
-		_, _ = conn.Write([]byte(msg))
+		targets := s.getBroadcastTargets()
+
+		for _, target := range targets {
+			conn, err := net.DialUDP("udp4", nil, target)
+			if err != nil {
+				continue
+			}
+			_ = conn.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+			_, _ = conn.Write([]byte(msg))
+			conn.Close()
+		}
 	}
 
+	// Bắn gói tin đầu tiên ngay khi vừa khởi động
 	sendHello()
 
 	for {
@@ -116,6 +149,7 @@ func (s *Service) listenLoop(conn *net.UDPConn) {
 		}
 
 		rawMsg := string(buf[:n])
+
 		// Giải mã gói tin HELLO|<name>|<tcp_port>|<status>
 		packet, err := protocol.DecodeHello(rawMsg)
 		if err != nil {
@@ -126,20 +160,46 @@ func (s *Service) listenLoop(conn *net.UDPConn) {
 		if packet.Name == s.name {
 			continue
 		}
+
+		// Cập nhật vào danh bạ an toàn luồng
 		s.mu.Lock()
 		_, exists := s.peers[packet.Name]
 		p := Peer{
 			Name:     packet.Name,
-			IP:       remoteAddr.IP.String(), // Lấy IP của máy gửi
+			IP:       remoteAddr.IP.String(), // Lấy IP thực của máy gửi
 			TCPPort:  packet.TCPPort,
 			Status:   packet.Status,
-			LastSeen: time.Now(),
+			LastSeen: time.Now(),             // Cập nhật nhịp tim mới nhất
 		}
 		s.peers[packet.Name] = p
 		s.mu.Unlock()
 
-		if !exists && s.onPeerJoin != nil {
-			s.onPeerJoin(p)
+		// Nếu đây là peer mới:
+		if !exists {
+			// Bắn ngay 1 gói HELLO trực tiếp tới IP của người vừa tìm thấy (Unicast Reply)
+			// Vừa giúp người kia thấy mình ngay lập tức, vừa vượt qua bộ lọc tiết kiệm pin (broadcast filter) của Android!
+			go func(targetIP string) {
+				targetAddr, err := net.ResolveUDPAddr("udp4", fmt.Sprintf("%s:%d", targetIP, discoveryPort))
+				if err != nil {
+					return
+				}
+				s.mu.RLock()
+				curStatus := s.status
+				s.mu.RUnlock()
+
+				replyMsg := protocol.EncodeHello(s.name, s.tcpPort, curStatus)
+				rConn, err := net.DialUDP("udp4", nil, targetAddr)
+				if err == nil {
+					_ = rConn.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
+					_, _ = rConn.Write([]byte(replyMsg))
+					rConn.Close()
+				}
+			}(remoteAddr.IP.String())
+
+			// Kích hoạt callback thông báo ra ngoài
+			if s.onPeerJoin != nil {
+				s.onPeerJoin(p)
+			}
 		}
 	}
 }
@@ -162,6 +222,7 @@ func (s *Service) cleanupLoop() {
 			}
 			s.mu.Unlock()
 
+			// Kích hoạt callback ngoài khóa khi có peer offline
 			if s.onPeerLeave != nil {
 				for _, name := range expiredPeers {
 					s.onPeerLeave(name)
@@ -179,7 +240,7 @@ func (s *Service) Start() error {
 	lc := net.ListenConfig{
 		Control: func(network, address string, c syscall.RawConn) error {
 			return c.Control(func(fd uintptr) {
-				_ = syscall.SetsockoptInt(syscall.Handle(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1)
+				_ = setReuseAddr(fd)
 			})
 		},
 	}
