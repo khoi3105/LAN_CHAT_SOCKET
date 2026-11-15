@@ -128,13 +128,17 @@ func main() {
 	)
 
 	// 4. Khởi động TCP Server
-	if err := chatMgr.StartServer(*portFlag); err != nil {
+	actualPort, err := chatMgr.StartServer(*portFlag)
+	if err != nil {
 		fmt.Printf("Error khởi động TCP Server: %v\n", err)
 		os.Exit(1)
 	}
+	if actualPort != *portFlag {
+		fmt.Printf("[System] Cổng %d đang bận, tự động chuyển sang lắng nghe trên cổng TCP %d.\n", *portFlag, actualPort)
+	}
 
 	// 5. Khởi động Discovery Service
-	discoverySvc := discovery.NewService(*nameFlag, *portFlag)
+	discoverySvc := discovery.NewService(*nameFlag, actualPort)
 	if err := discoverySvc.Start(); err != nil {
 		fmt.Printf("Cảnh báo: Không thể khởi động UDP Discovery: %v\n", err)
 	}

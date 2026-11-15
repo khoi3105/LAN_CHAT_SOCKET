@@ -44,10 +44,23 @@ func NewManager(localName string, onMsg func(sender, text string), onFile func(c
 }
 
 // StartServer starts the TCP listener and accepts incoming connections.
-func (m *Manager) StartServer(port int) error {
-	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+// If the requested port is already in use (e.g. running multiple instances on same machine),
+// it automatically finds the next available port and returns it.
+func (m *Manager) StartServer(port int) (int, error) {
+	var ln net.Listener
+	var err error
+	actualPort := port
+
+	// Tự động dò tìm cổng trống nếu cổng mong muốn đã bị chiếm
+	for attempts := 0; attempts < 100; attempts++ {
+		ln, err = net.Listen("tcp", fmt.Sprintf(":%d", actualPort))
+		if err == nil {
+			break
+		}
+		actualPort++
+	}
 	if err != nil {
-		return err
+		return 0, err
 	}
 	m.listener = ln
 
@@ -60,7 +73,7 @@ func (m *Manager) StartServer(port int) error {
 			go m.handleConn(conn) // mỗi kết nối một goroutine
 		}
 	}()
-	return nil
+	return actualPort, nil
 }
 
 // handleConn đọc dòng đầu tiên để biết kết nối này là CHAT hay FILE.
