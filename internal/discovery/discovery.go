@@ -30,16 +30,21 @@ type Service struct {
 	status   string
 	peers    map[string]Peer // key: Name
 	stopChan chan struct{}
+
+	onPeerJoin  func(p Peer)      // Callback khi phát hiện người mới online
+	onPeerLeave func(name string) // Callback khi có người offline
 }
 
 // NewService creates a new discovery service instance.
-func NewService(name string, tcpPort int) *Service {
+func NewService(name string, tcpPort int, onJoin func(p Peer), onLeave func(name string)) *Service {
 	return &Service{
-		name:     name,
-		tcpPort:  tcpPort,
-		status:   "online",
-		peers:    make(map[string]Peer),
-		stopChan: make(chan struct{}),
+		name:        name,
+		tcpPort:     tcpPort,
+		status:      "online",
+		peers:       make(map[string]Peer),
+		stopChan:    make(chan struct{}),
+		onPeerJoin:  onJoin,
+		onPeerLeave: onLeave,
 	}
 }
 
@@ -76,6 +81,7 @@ func (s *Service) broadcastLoop() {
 	}
 
 	sendHello()
+
 	for {
 		select {
 		case <-ticker.C:
@@ -102,7 +108,7 @@ func (s *Service) listenLoop(conn *net.UDPConn) {
 		if err != nil {
 			select {
 			case <-s.stopChan:
-				return
+				return // Thoát mượt mà khi dừng ứng dụng
 			default:
 				time.Sleep(10 * time.Millisecond)
 				continue
@@ -110,7 +116,6 @@ func (s *Service) listenLoop(conn *net.UDPConn) {
 		}
 
 		rawMsg := string(buf[:n])
-
 		// Giải mã gói tin HELLO|<name>|<tcp_port>|<status>
 		packet, err := protocol.DecodeHello(rawMsg)
 		if err != nil {
@@ -121,17 +126,21 @@ func (s *Service) listenLoop(conn *net.UDPConn) {
 		if packet.Name == s.name {
 			continue
 		}
-
-		// Cập nhật vào danh bạ an toàn luồng
 		s.mu.Lock()
-		s.peers[packet.Name] = Peer{
+		_, exists := s.peers[packet.Name]
+		p := Peer{
 			Name:     packet.Name,
 			IP:       remoteAddr.IP.String(), // Lấy IP của máy gửi
 			TCPPort:  packet.TCPPort,
 			Status:   packet.Status,
 			LastSeen: time.Now(),
 		}
+		s.peers[packet.Name] = p
 		s.mu.Unlock()
+
+		if !exists && s.onPeerJoin != nil {
+			s.onPeerJoin(p)
+		}
 	}
 }
 
@@ -144,12 +153,21 @@ func (s *Service) cleanupLoop() {
 		select {
 		case <-ticker.C:
 			s.mu.Lock()
+			var expiredPeers []string
 			for key, peer := range s.peers {
 				if time.Since(peer.LastSeen) > 10*time.Second {
 					delete(s.peers, key)
+					expiredPeers = append(expiredPeers, peer.Name)
 				}
 			}
 			s.mu.Unlock()
+
+			if s.onPeerLeave != nil {
+				for _, name := range expiredPeers {
+					s.onPeerLeave(name)
+				}
+			}
+
 		case <-s.stopChan:
 			return
 		}

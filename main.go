@@ -137,8 +137,17 @@ func main() {
 		fmt.Printf("[System] Cổng %d đang bận, tự động chuyển sang lắng nghe trên cổng TCP %d.\n", *portFlag, actualPort)
 	}
 
-	// 5. Khởi động Discovery Service
-	discoverySvc := discovery.NewService(*nameFlag, actualPort)
+	// 5. Khởi động Discovery Service (với callback thông báo Peer Online / Offline)
+	discoverySvc := discovery.NewService(
+		*nameFlag,
+		actualPort,
+		func(p discovery.Peer) {
+			ui.PrintAsync("[System] Phát hiện peer mới: %s (%s:%d) [%s]", p.Name, p.IP, p.TCPPort, p.Status)
+		},
+		func(name string) {
+			ui.PrintAsync("[System] Peer '%s' đã offline", name)
+		},
+	)
 	if err := discoverySvc.Start(); err != nil {
 		fmt.Printf("Cảnh báo: Không thể khởi động UDP Discovery: %v\n", err)
 	}
