@@ -160,7 +160,10 @@ func (m *Manager) readLoop(pc *peerConn, r *bufio.Reader) {
 		msgType, payload, err := protocol.ReadTCPMessage(r)
 		if err != nil {
 			// io.EOF khi peer tắt đột ngột, hoặc gói sai định dạng
-			ui.PrintAsync("[System] Mất kết nối với %s.", pc.name)
+			// Không báo "Mất kết nối" nếu chính mình tự đóng socket qua /leave hoặc Stop()
+			if !errors.Is(err, net.ErrClosed) {
+				ui.PrintAsync("[System] Mất kết nối với %s.", pc.name)
+			}
 			return
 		}
 
@@ -217,7 +220,7 @@ func (m *Manager) ConnectAndChat(peer discovery.Peer) error {
 	m.current = peer.Name
 	m.mu.Unlock()
 
-	ui.PrintAsync("[System] Đã kết nối chat với %s.", peer.Name)
+	ui.PrintLine("[System] Đã kết nối chat với %s.", peer.Name)
 	go m.readLoop(pc, bufio.NewReader(conn))
 	return nil
 }
