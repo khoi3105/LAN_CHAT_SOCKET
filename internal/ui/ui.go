@@ -17,7 +17,14 @@ var (
 	rawMode  bool   // Đánh dấu xem terminal có đang ở Raw mode ko
 )
 
+// printMu.Lock(): Giúp tại 1 thời điểm chỉ có 1 luồng lên màn hình, các luồng phía sau sẽ được đưa vào queue
+// defer printMu.Unlock(): Sau khi luồng giữ khóa in ra hết thì sẽ unlock và đưa quyền in ra màn hình cho luồng tiếp theo trong queue
+
 // formatEOL xử lý các dấu xuống dòng NẰM BÊN TRONG nội dung chuỗi (vd: tin nhắn nhiều dòng, bảng /help, /list).
+//   - Ở Cooked Mode (rawMode = false): giữ nguyên '\n', hệ điều hành tự hiểu là xuống dòng + về đầu dòng.
+//   - Ở Raw Mode (rawMode = true): tính năng tự động đó bị tắt, '\n' chỉ nhảy xuống hàng dưới ngay tại cột hiện tại
+//     (gây lỗi chữ chạy xéo như bậc thang), nên phải đổi mọi '\n' bên trong chuỗi thành "\r\n".
+//     Bước ReplaceAll("\r\n", "\n") đầu tiên để chuẩn hóa, tránh chuỗi nào có sẵn "\r\n" bị biến thành "\r\r\n".
 func formatEOL(s string) string {
 	if !rawMode {
 		return s
@@ -42,27 +49,74 @@ func PrintAsync(format string, args ...any) {
 	fmt.Printf("\r\033[K%s%s> %s", msg, eol, string(inputBuf))
 }
 
-// PrintLine dùng cho các lệnh phản hồi trực tiếp khi user gõ lệnh (/list, /help, /status...):
-// In thông báo và xuống dòng bình thường, không tự vẽ lại dấu > (để hàm StartCLI vẽ đúng 1 lần duy nhất).
+// Lý do phải có thêm hàm PrintLine:
+// Nếu dùng PrintAsync (như code khung ban đầu của main.go)
+//   Khi bạn bấm Enter, con trỏ đã tự xuống dòng mới rồi. Lúc này ListPeers() chạy:
+
+//   1. Gọi PrintAsync("[System] Danh sách peer online:") → In dòng tiêu đề, xong tự vẽ thêm dấu > .
+//   2. In tiếp Alice → Xóa > , in Alice, xong lại vẽ > .
+//   3. In tiếp Bob → Xóa > , in Bob, xong lại vẽ > .
+//   4. Xong xuôi quay về cuối vòng lặp StartCLI, StartCLI lại gọi fmt.Print("> ") một lần nữa!
+
+//   Kết quả trên màn hình bị lỗi 2 dấu nhắc > >  như sau:
+
+//     > /list
+//     [System] Danh sách peer online:
+//       [1] Alice (192.168.1.10:5000) [online]
+//       [2] Bob (192.168.1.11:5001) [away]
+//     > > _     <-- Bị thừa thành 2 dấu > > rất xấu
+
+//  Nếu dùng PrintLine (cho các lệnh CLI)
+
+//   PrintLine chỉ làm 2 việc: khóa printMu (để không bị luồng khác xen ngang) và in đúng 1 dòng chữ + xuống dòng \n, tuyệt đối không tự vẽ > .
+//   1. ListPeers() dùng PrintLine in lần lượt tiêu đề, Alice, Bob.
+//   2. Quay về cuối vòng lặp StartCLI, chỉ có duy nhất printPrompt() vẽ >  đúng 1 lần.
+
+//   Kết quả trên màn hình sạch đẹp:
+
+//     > /list
+//     [System] Danh sách peer online:
+//       [1] Alice (192.168.1.10:5000) [online]
+//       [2] Bob (192.168.1.11:5001) [away]
+//     > _       <-- Chỉ có duy nhất 1 dấu > chuẩn!
+
 func PrintLine(format string, args ...any) {
 	printMu.Lock()
 	defer printMu.Unlock()
 
 	msg := formatEOL(fmt.Sprintf(format, args...))
-	eol := "\n"
 	if rawMode {
-		eol = "\r\n"
-	}
-	fmt.Printf("%s%s", msg, eol)
+		fmt.Printf("\r\033[K%s\r\n", msg)
+	}else{
+        fmt.Printf("%s\n", msg)
+    }
+}
+// Dùng để in tên người gửi trong chat của người gửi, tránh in ra 2 dòng
+// Ví dụ: Nhân gõ alo
+// Nó sẽ in 2 dòng:
+// /alo
+// [Nhan]: alo
+func PrintReplacePrevLine(format string, args ...any){
+    printMu.Lock()
+    defer printMu.Unlock()
+
+    msg := formatEOL(fmt.Sprintf(format, args...))
+    if rawMode{
+        // \033[1A: nhảy lên 1 dòng | \r\033[K: về đầu dòng và xóa sạch "> alo"
+        fmt.Printf("\033[1A\r\033[K%s\r\n", msg)
+    }else{
+        fmt.Printf("%s\n", msg)
+    }
 }
 
-// printPrompt xóa sạch dòng hiện tại và vẽ đúng 1 dấu '>' kèm chữ đang gõ dở
+// PrintPromt() chỉ có nhiệm vụ vẽ dấu '>'
 func printPrompt() {
 	printMu.Lock()
 	defer printMu.Unlock()
-
-	// Dùng \r\033[K để xóa sạch dòng trước khi vẽ >, tránh bị lỗi lặp 2 dấu > >
-	fmt.Printf("\r\033[K> %s", string(inputBuf))
+	if rawMode == true {
+		fmt.Printf("\r\033[K")
+	}
+	fmt.Printf("> %s", string(inputBuf))
 }
 
 // CommandHandler defines the interface between UI and backend modules.
@@ -104,7 +158,7 @@ func StartCLI(handler CommandHandler) {
 		startFallbackCLI(handler)
 		return
 	}
-	// BẮT BUỘC: Luôn trả lại trạng thái terminal bình thường khi hàm kết thúc
+	// Trả lại trạng thái terminal bình thường khi hàm kết thúc
 	defer term.Restore(fd, oldState)
 
 	printMu.Lock()
@@ -142,14 +196,6 @@ func StartCLI(handler CommandHandler) {
 				return
 
 			case r == '\r' || r == '\n': // Phím Enter
-				// Nếu vừa nhận \r mà ký tự tiếp theo trong cùng buffer là \n, nuốt luôn để tránh bị 2 lần Enter
-				if r == '\r' && len(data) > 0 {
-					nextR, nextSize := utf8.DecodeRune(data)
-					if nextR == '\n' {
-						data = data[nextSize:]
-					}
-				}
-
 				printMu.Lock()
 				line := strings.TrimSpace(string(inputBuf))
 				inputBuf = nil
@@ -248,3 +294,25 @@ Danh sách các lệnh hỗ trợ:
 `
 	PrintLine("%s", helpText)
 }
+
+// 1. Chế độ mặc định (Cooked Mode - Hệ điều hành quản lý):
+//    - Hệ điều hành tự giữ các phím bạn gõ dở trong bộ đệm riêng, tự xử lý
+//      Backspace/Ctrl+C và chỉ giao chuỗi cho app Go SAU KHI bấm Enter.
+//    - Nhược điểm: Khi có tin nhắn từ mạng bay tới và PrintAsync xóa dòng,
+//      app Go KHÔNG BIẾT bạn đang gõ dở chữ gì trong bụng Hệ điều hành nên không thể
+//      vẽ lại câu bạn đang gõ xuống dòng dưới cùng.
+//
+// 2. Chế độ Raw Mode (term.MakeRaw - App tự quản lý từng phím):
+//    - App yêu cầu HĐH ngừng can thiệp và đẩy thẳng từng phím vừa bấm cho Go.
+//    - Nhờ lưu từng ký tự vào biến `inputBuf []rune`, bất cứ lúc nào tin nhắn
+//      tới, PrintAsync có thể xóa dòng cũ, in tin nhắn lên trên rồi vẽ lại
+//      nguyên vẹn `> <chữ đang gõ dở>` ở dòng dưới cùng.
+//
+// 3. Những thứ app phải tự code bù khi không còn HĐH làm giùm:
+//    - Phím Enter (\r/\n): tự đóng gói lệnh và in "\r\n" để xuống dòng.
+//    - Phím Backspace (127 Linux/macOS, 8 Windows): tự xóa 1 rune trong inputBuf
+//      và vẽ lại dòng bằng "\r\033[K> ...".
+//    - Phím Ctrl+C (3) / Ctrl+D (4): tự bắt để thoát vòng lặp sạch sẽ.
+//    - Chống lỗi bậc thang: đổi '\n' thành "\r\n" qua formatEOL().
+//    - BẮT BUỘC gọi `defer term.Restore(...)` để trả terminal về bình thường
+//      khi thoát app, tránh làm kẹt phím cho cửa sổ terminal của người dùng.

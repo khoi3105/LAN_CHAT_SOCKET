@@ -17,6 +17,7 @@ import (
 )
 
 type appHandler struct {
+	displayName      string
 	discoveryService *discovery.Service
 	chatManager      *chat.Manager
 	downloadDir      string
@@ -58,7 +59,9 @@ func (a *appHandler) StartChat(target string) {
 func (a *appHandler) SendMessage(text string) {
 	if err := a.chatManager.SendMessage(text); err != nil {
 		ui.PrintLine("[Error] Gửi tin nhắn thất bại: %v", err)
+		return
 	}
+	ui.PrintReplacePrevLine("[%s]: %s", a.displayName, text)
 }
 
 func (a *appHandler) SendFile(filePath string) {
@@ -179,6 +182,7 @@ func main() {
 
 	// 7. Chạy giao diện dòng lệnh (CLI Loop)
 	handler := &appHandler{
+		displayName:      displayName,
 		discoveryService: discoverySvc,
 		chatManager:      chatMgr,
 		downloadDir:      *downloadDir,
