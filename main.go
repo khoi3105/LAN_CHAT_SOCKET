@@ -25,12 +25,12 @@ type appHandler struct {
 func (a *appHandler) ListPeers() {
 	peers := a.discoveryService.GetOnlinePeers()
 	if len(peers) == 0 {
-		ui.PrintAsync("[System] Không có peer nào khác đang online trong mạng LAN.")
+		ui.PrintLine("[System] Không có peer nào khác đang online trong mạng LAN.")
 		return
 	}
-	ui.PrintAsync("[System] Danh sách peer online:")
+	ui.PrintLine("[System] Danh sách peer online:")
 	for i, p := range peers {
-		ui.PrintAsync("  [%d] %s (%s:%d) [%s]", i+1, p.Name, p.IP, p.TCPPort, p.Status)
+		ui.PrintLine("  [%d] %s (%s:%d) [%s]", i+1, p.Name, p.IP, p.TCPPort, p.Status)
 	}
 }
 
@@ -45,39 +45,39 @@ func (a *appHandler) StartChat(target string) {
 	}
 
 	if selected == nil {
-		ui.PrintAsync("[System] Không tìm thấy peer có tên: %s", target)
+		ui.PrintLine("[System] Không tìm thấy peer có tên: %s", target)
 		return
 	}
 
-	ui.PrintAsync("[System] Đang kết nối tới %s (%s:%d)...", selected.Name, selected.IP, selected.TCPPort)
+	ui.PrintLine("[System] Đang kết nối tới %s (%s:%d)...", selected.Name, selected.IP, selected.TCPPort)
 	if err := a.chatManager.ConnectAndChat(*selected); err != nil {
-		ui.PrintAsync("[Error] Không thể kết nối chat: %v", err)
+		ui.PrintLine("[Error] Không thể kết nối chat: %v", err)
 	}
 }
 
 func (a *appHandler) SendMessage(text string) {
 	if err := a.chatManager.SendMessage(text); err != nil {
-		ui.PrintAsync("[Error] Gửi tin nhắn thất bại: %v", err)
+		ui.PrintLine("[Error] Gửi tin nhắn thất bại: %v", err)
 	}
 }
 
 func (a *appHandler) SendFile(filePath string) {
 	// TODO: Kiểm tra peer hiện tại đang chat và gọi filetransfer.SendFile
-	ui.PrintAsync("[System] Đang chuẩn bị gửi file: %s (chức năng đang hoàn thiện)", filePath)
+	ui.PrintLine("[System] Đang chuẩn bị gửi file: %s (chức năng đang hoàn thiện)", filePath)
 }
 
 func (a *appHandler) LeaveChat() {
 	a.chatManager.LeaveChat()
-	ui.PrintAsync("[System] Đã rời khỏi phiên chat.")
+	ui.PrintLine("[System] Đã rời khỏi phiên chat.")
 }
 
 func (a *appHandler) SetStatus(status string) {
 	if status != "online" && status != "away" {
-		ui.PrintAsync("[Error] Trạng thái không hợp lệ. Chỉ chấp nhận 'online' hoặc 'away'.")
+		ui.PrintLine("[Error] Trạng thái không hợp lệ. Chỉ chấp nhận 'online' hoặc 'away'.")
 		return
 	}
 	a.discoveryService.SetStatus(status)
-	ui.PrintAsync("[System] Đã đổi trạng thái sang: %s", status)
+	ui.PrintLine("[System] Đã đổi trạng thái sang: %s", status)
 }
 
 func main() {
