@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"flag"
 	"fmt"
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"lanchat/internal/chat"
@@ -84,10 +86,22 @@ func main() {
 	downloadDir := flag.String("downloads", "downloads", "Thư mục lưu file nhận được")
 	flag.Parse()
 
-	// 1. Kiểm tra tham số đầu vào
-	if *nameFlag == "" {
-		fmt.Println("Error: Vui lòng nhập tên hiển thị qua cờ --name")
-		fmt.Println("Ví dụ: go run . --name Alice --port 5000")
+	// 1. Kiểm tra tham số đầu vào linh hoạt
+	displayName := strings.TrimSpace(*nameFlag)
+	// Cho phép gõ trực tiếp tên không cần cờ: ./lanchat_arm64 BobPhone
+	if displayName == "" && flag.NArg() > 0 {
+		displayName = strings.TrimSpace(flag.Arg(0))
+	}
+	// Nếu vẫn chưa có tên, hỏi trực tiếp người dùng trên màn hình
+	if displayName == "" {
+		fmt.Print("Nhập tên hiển thị của bạn (ví dụ: Bob): ")
+		scanner := bufio.NewScanner(os.Stdin)
+		if scanner.Scan() {
+			displayName = strings.TrimSpace(scanner.Text())
+		}
+	}
+	if displayName == "" {
+		fmt.Println("Error: Tên hiển thị không được để trống!")
 		os.Exit(1)
 	}
 
@@ -103,12 +117,12 @@ func main() {
 	}
 
 	fmt.Printf("=== Khởi động LAN Chat ===\n")
-	fmt.Printf("Tên: %s | TCP Port: %d | Thư mục nhận: %s\n", *nameFlag, *portFlag, *downloadDir)
+	fmt.Printf("Tên: %s | TCP Port: %d | Thư mục nhận: %s\n", displayName, *portFlag, *downloadDir)
 	fmt.Println("Gõ /help để xem các lệnh hỗ trợ hoặc /quit để thoát.")
 
 	// 3. Khởi tạo Chat Manager & callbacks
 	chatMgr := chat.NewManager(
-		*nameFlag,
+		displayName,
 		func(sender, text string) {
 			ui.PrintAsync("[%s]: %s", sender, text)
 		},
@@ -128,13 +142,26 @@ func main() {
 	)
 
 	// 4. Khởi động TCP Server
-	if err := chatMgr.StartServer(*portFlag); err != nil {
+	actualPort, err := chatMgr.StartServer(*portFlag)
+	if err != nil {
 		fmt.Printf("Error khởi động TCP Server: %v\n", err)
 		os.Exit(1)
 	}
+	if actualPort != *portFlag {
+		fmt.Printf("[System] Cổng %d đang bận, tự động chuyển sang lắng nghe trên cổng TCP %d.\n", *portFlag, actualPort)
+	}
 
-	// 5. Khởi động Discovery Service
-	discoverySvc := discovery.NewService(*nameFlag, *portFlag)
+	// 5. Khởi động Discovery Service (với callback thông báo Peer Online / Offline)
+	discoverySvc := discovery.NewService(
+		displayName,
+		actualPort,
+		func(p discovery.Peer) {
+			ui.PrintAsync("[System] Phát hiện peer mới: %s (%s:%d) [%s]", p.Name, p.IP, p.TCPPort, p.Status)
+		},
+		func(name string) {
+			ui.PrintAsync("[System] Peer '%s' đã offline (hết thời gian chờ).", name)
+		},
+	)
 	if err := discoverySvc.Start(); err != nil {
 		fmt.Printf("Cảnh báo: Không thể khởi động UDP Discovery: %v\n", err)
 	}
