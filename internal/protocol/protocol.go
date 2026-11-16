@@ -2,12 +2,12 @@ package protocol
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"strconv"
 	"strings"
-	"bytes"
 )
 
 // Message Types
@@ -65,42 +65,37 @@ func DecodeHello(raw string) (*HelloPacket, error) {
 	cleaned_string := strings.TrimSpace(raw)
 	parts_string := strings.Split(cleaned_string, "|")
 
-	if len(parts_string) != 4{
+	if len(parts_string) != 4 {
 		return nil, ErrInvalidPacket // Ko đủ 4 phần => sai gói tin
 	}
 
-	if parts_string[0] != TypeHello{
+	if parts_string[0] != TypeHello {
 		return nil, ErrInvalidPacket
 	}
 
 	port_int, err := strconv.Atoi(parts_string[2]) // Nếu chuyển qua int được thì err = nil
-	if err != nil{
+	if err != nil {
 		return nil, fmt.Errorf("%w: invalid port", ErrInvalidPacket)
 	}
 
 	return &HelloPacket{
-		Name: parts_string[1],
+		Name:    parts_string[1],
 		TCPPort: port_int,
-		Status: parts_string[3],
+		Status:  parts_string[3],
 	}, nil
 }
 
 // EncodeChatHandshake encodes the initial handshake line for a TCP chat stream.
 // Format: CHAT|<sender_name>\n
 func EncodeChatHandshake(name string) []byte {
-	// TODO: Ghép chuỗi theo định dạng "CHAT|<name>\n" và ép kiểu sang []byte
-	return []byte(fmt.Sprintf("%s|%s\n", TypeChat, name))
+	return fmt.Appendf(nil, "%s|%s\n", TypeChat, name)
 }
 
 // EncodeMessage encodes a chat text message with byte-length prefix.
 // Format: MSG|<byte_length>|<utf8_text>
 // Chú ý: <byte_length> là số bytes thực tế của chuỗi (len([]byte(text))), KHÔNG PHẢI số ký tự.
 func EncodeMessage(text string) []byte {
-	// TODO:
-	// 1. Lấy độ dài byte: byteLen := len([]byte(text))
-	// 2. Ghép chuỗi theo định dạng "MSG|<byteLen>|<text>"
-	// 3. Trả về []byte
-	return []byte(fmt.Sprintf("%s|%d|%s", TypeMsg, len([]byte(text)), text))
+	return fmt.Appendf(nil, "%s|%d|%s", TypeMsg, len(text), text)
 }
 
 // Ví dụ 1 user thực hiện các hành động TCP quá nhiều
@@ -127,15 +122,15 @@ func ReadTCPMessage(r *bufio.Reader) (msgType string, payload []byte, err error)
 	//    - Default:
 	//        Trả về ErrUnknownType
 	prefix, err := r.ReadString('|')
-	if err != nil{
+	if err != nil {
 		return "", nil, err
 	}
 	msgType = strings.TrimSuffix(prefix, "|")
 
-	switch msgType{
+	switch msgType {
 	case TypeMsg:
 		lenStr, err := r.ReadString('|')
-		if err != nil{
+		if err != nil {
 			return "", nil, err
 		}
 		lenStr = strings.TrimSuffix(lenStr, "|")
@@ -145,35 +140,32 @@ func ReadTCPMessage(r *bufio.Reader) (msgType string, payload []byte, err error)
 			return "", nil, ErrInvalidPacket
 		}
 
-		payload = make([]byte, length) // Khởi tạo 1 mảng byte có size = length
-        if _, err := io.ReadFull(r, payload); err != nil { // Đọc dữ liệu từ r rồi cho vào payload cho đến khi đủ 'length' bytes
-            return "", nil, err
-        }
-        return msgType, payload, nil
-    
-    case TypeChat, TypeFile, TypeBye:
-        line, err := r.ReadBytes('\n')
-        if err != nil {
-            return "", nil, err
-        }
-        payload = bytes.TrimRight(line, "\r\n")
-        return msgType, payload, nil    
-    default:
-        return "", nil, ErrUnknownType
-    }
-}
+		payload = make([]byte, length)                     // Khởi tạo 1 mảng byte có size = length
+		if _, err := io.ReadFull(r, payload); err != nil { // Đọc dữ liệu từ r rồi cho vào payload cho đến khi đủ 'length' bytes
+			return "", nil, err
+		}
+		return msgType, payload, nil
 
+	case TypeChat, TypeFile, TypeBye:
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			return "", nil, err
+		}
+		payload = bytes.TrimRight(line, "\r\n")
+		return msgType, payload, nil
+	default:
+		return "", nil, ErrUnknownType
+	}
+}
 
 // EncodeFileHeader encodes the header line for a file transfer TCP stream.
 // Format: FILE|<filename>|<file_size_in_bytes>\n
 func EncodeFileHeader(filename string, size int64) []byte {
-	// TODO: Ghép chuỗi theo định dạng "FILE|<filename>|<size>\n" và chuyển thành []byte
-	return []byte(fmt.Sprintf("%s|%s|%d\n", TypeFile, filename, size))
+	return fmt.Appendf(nil, "%s|%s|%d\n", TypeFile, filename, size)
 }
 
 // EncodeBye encodes a disconnect notification line.
 // Format: BYE|\n
 func EncodeBye() []byte {
-	// TODO: Trả về []byte("BYE|\n")
-	return []byte(fmt.Sprintf("%s|\n", TypeBye))
+	return fmt.Appendf(nil, "%s|\n", TypeBye)
 }
