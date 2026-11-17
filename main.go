@@ -13,6 +13,7 @@ import (
 	"lanchat/internal/chat"
 	"lanchat/internal/discovery"
 	"lanchat/internal/filetransfer"
+	"lanchat/internal/transport"
 	"lanchat/internal/ui"
 )
 
@@ -123,13 +124,19 @@ func main() {
 	fmt.Printf("Tên: %s | TCP Port: %d | Thư mục nhận: %s\n", displayName, *portFlag, *downloadDir)
 	fmt.Println("Gõ /help để xem các lệnh hỗ trợ hoặc /quit để thoát.")
 
-	// 3. Khởi tạo Chat Manager & callbacks
+	// 3. Khởi tạo Chat Manager (chỉ nhận callback tin nhắn text)
 	chatMgr := chat.NewManager(
 		displayName,
 		func(sender, text string) {
 			ui.PrintAsync("[%s]: %s", sender, text)
 		},
-		func(conn net.Conn, filename string, size int64) {
+		nil,
+	)
+
+	// 4. Khởi tạo TCP Server qua transport
+	tcpServer := transport.New(transport.Handlers{
+		OnChat: chatMgr.HandleIncoming,
+		OnFile: func(conn net.Conn, filename string, size int64) {
 			ui.PrintAsync("[File] Đang nhận file %s (%d bytes)...", filename, size)
 			go func() {
 				err := filetransfer.HandleIncomingFile(conn, filename, size, *downloadDir, func(pct float64) {
@@ -142,16 +149,16 @@ func main() {
 				}
 			}()
 		},
-	)
+	})
 
-	// 4. Khởi động TCP Server
-	actualPort, err := chatMgr.StartServer(*portFlag)
+	actualPort, err := tcpServer.Start(*portFlag)
 	if err != nil {
 		fmt.Printf("Error khởi động TCP Server: %v\n", err)
 		os.Exit(1)
 	}
 	if actualPort != *portFlag {
-		fmt.Printf("[System] Cổng %d đang bận, tự động chuyển sang lắng nghe trên cổng TCP %d.\n", *portFlag, actualPort)
+		fmt.Printf("[System] Cổng %d đang bận, tự động chuyển sang lắng nghe trên cổng TCP %d.\n", *portFlag,
+			actualPort)
 	}
 
 	// 5. Khởi động Discovery Service (với callback thông báo Peer Online / Offline)
@@ -175,7 +182,8 @@ func main() {
 	go func() {
 		<-sigChan
 		discoverySvc.Stop()
-		chatMgr.Stop()
+		tcpServer.Stop()
+		chatMgr.Close()
 		fmt.Println("\nĐã dừng ứng dụng LAN Chat.")
 		os.Exit(0)
 	}()
@@ -191,5 +199,6 @@ func main() {
 
 	// Dọn dẹp trước khi thoát
 	discoverySvc.Stop()
-	chatMgr.Stop()
+	tcpServer.Stop()
+	chatMgr.Close()
 }
