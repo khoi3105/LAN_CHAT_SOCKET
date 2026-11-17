@@ -3,140 +3,55 @@ package chat
 import (
 	"bufio"
 	"errors"
-	"fmt"
-	"net"
-	"strconv"
-	"strings"
-	"sync"
-	"time"
-
 	"lanchat/internal/discovery"
 	"lanchat/internal/protocol"
+	"lanchat/internal/transport"
 	"lanchat/internal/ui"
+	"net"
+	"sync"
 )
 
-// peerConn là một kết nối chat với một người.
 type peerConn struct {
 	name   string
 	conn   net.Conn
 	unread []string // tin nhắn đến khi người này không phải đối tác hiện tại
 }
 
-// Manager handles TCP chat connections, receiving messages, and active peer state.
 type Manager struct {
-	mu             sync.Mutex
-	localName      string
-	listener       net.Listener
-	conns          map[string]*peerConn // tên -> kết nối
-	current        string               // tên người đang chat cùng ("" = chưa chat với ai)
-	onMsgCallback  func(sender, text string)
-	onFileCallback func(conn net.Conn, filename string, size int64)
+	mu            sync.Mutex
+	localName     string
+	conns         map[string]*peerConn // tên -> kết nối
+	current       string               // tên người đang chat cùng ("" = chưa chat với ai)
+	onMsgCallback func(sender, text string)
 }
 
-// NewManager creates a new chat manager instance.
 func NewManager(localName string, onMsg func(sender, text string), onFile func(conn net.Conn, filename string, size int64)) *Manager {
 	return &Manager{
-		localName:      localName,
-		conns:          make(map[string]*peerConn),
-		onMsgCallback:  onMsg,
-		onFileCallback: onFile,
+		localName:     localName,
+		conns:         make(map[string]*peerConn),
+		onMsgCallback: onMsg,
 	}
 }
 
-// StartServer starts the TCP listener and accepts incoming connections.
-// If the requested port is already in use (e.g. running multiple instances on same machine),
-// it automatically finds the next available port and returns it.
-func (m *Manager) StartServer(port int) (int, error) {
-	var ln net.Listener
-	var err error
-	actualPort := port
+func (m *Manager) HandleIncoming(name string, conn net.Conn, r *bufio.Reader) {
+	pc := &peerConn{name: name, conn: conn}
 
-	// Tự động dò tìm cổng trống nếu cổng mong muốn đã bị chiếm
-	for attempts := 0; attempts < 100; attempts++ {
-		ln, err = net.Listen("tcp", fmt.Sprintf(":%d", actualPort))
-		if err == nil {
-			break
-		}
-		actualPort++
+	m.mu.Lock()
+	if old, ok := m.conns[name]; ok {
+		old.conn.Close() // cùng tên kết nối lại: đóng kết nối cũ
 	}
-	if err != nil {
-		return 0, err
+	m.conns[name] = pc
+	if m.current == "" {
+		m.current = name // P5: người gọi đầu tiên thành đối tác
 	}
-	m.listener = ln
-
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return // listener đã đóng (Stop)
-			}
-			go m.handleConn(conn) // mỗi kết nối một goroutine
-		}
-	}()
-	return actualPort, nil
-}
-
-// handleConn đọc dòng đầu tiên để biết kết nối này là CHAT hay FILE.
-func (m *Manager) handleConn(conn net.Conn) {
-	r := bufio.NewReader(conn) // giữ lại r, không tạo reader mới về sau
-
-	// Chống treo khi ai đó kết nối mà không gửi gì / không bấm Enter
-	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-	line, err := r.ReadString('\n')
-	conn.SetReadDeadline(time.Time{}) // bỏ giới hạn cho phần chat sau
-
-	if err != nil {
-		conn.Close()
-		return
+	isCurrent := m.current == name
+	m.mu.Unlock()
+	if isCurrent {
+		ui.PrintAsync("[System] %s đã kết nối chat với bạn.", name)
+	} else {
+		ui.PrintAsync("[System] %s đã kết nối (đang chờ, bạn đang chat với người khác).", name)
 	}
-	line = strings.TrimRight(line, "\r\n")
-
-	switch {
-	case strings.HasPrefix(line, protocol.TypeChat+"|"):
-		name := strings.TrimPrefix(line, protocol.TypeChat+"|")
-		if name == "" {
-			conn.Close()
-			return
-		}
-		pc := &peerConn{name: name, conn: conn}
-
-		m.mu.Lock()
-		if old, ok := m.conns[name]; ok {
-			old.conn.Close() // cùng tên kết nối lại: đóng kết nối cũ
-		}
-		m.conns[name] = pc
-		if m.current == "" {
-			m.current = name // P5: người gọi đầu tiên thành đối tác
-		}
-		isCurrent := m.current == name
-		m.mu.Unlock()
-
-		if isCurrent {
-			ui.PrintAsync("[System] %s đã kết nối chat với bạn.", name)
-		} else {
-			ui.PrintAsync("[System] %s đã kết nối (đang chờ, bạn đang chat với người khác).", name)
-		}
-		m.readLoop(pc, r)
-
-	case strings.HasPrefix(line, protocol.TypeFile+"|"):
-		rest := strings.TrimPrefix(line, protocol.TypeFile+"|") // "report.pdf|12345"
-		i := strings.LastIndex(rest, "|")
-		if i <= 0 {
-			conn.Close()
-			return
-		}
-		filename := rest[:i]
-		size, err := strconv.ParseInt(rest[i+1:], 10, 64)
-		if err != nil || size < 0 {
-			conn.Close()
-			return
-		}
-		// bufConn: đọc qua r để không mất phần đầu file đã nằm trong buffer
-		m.onFileCallback(&bufConn{Conn: conn, r: r}, filename, size)
-
-	default: // "abc", "MSG|...", "BYE|"... gói đầu không hợp lệ
-		conn.Close()
-	}
+	m.readLoop(pc, r)
 }
 
 // readLoop đọc liên tục các gói MSG/BYE từ một peer.
@@ -198,18 +113,10 @@ func (m *Manager) readLoop(pc *peerConn, r *bufio.Reader) {
 
 // ConnectAndChat initiates a direct TCP chat connection to a peer.
 func (m *Manager) ConnectAndChat(peer discovery.Peer) error {
-	addr := net.JoinHostPort(peer.IP, strconv.Itoa(peer.TCPPort))
-	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	conn, err := transport.Dial(peer.IP, peer.TCPPort, protocol.EncodeChatHandshake(m.localName))
 	if err != nil {
 		return err
 	}
-
-	// Gửi handshake để bên kia biết mình là ai
-	if _, err := conn.Write(protocol.EncodeChatHandshake(m.localName)); err != nil {
-		conn.Close()
-		return err
-	}
-
 	pc := &peerConn{name: peer.Name, conn: conn}
 
 	m.mu.Lock()
@@ -255,13 +162,9 @@ func (m *Manager) LeaveChat() {
 	pc.conn.Close() // readLoop của pc sẽ nhận lỗi và tự thoát
 }
 
-// Stop closes the server listener and any active connection.
-func (m *Manager) Stop() {
+// Stop every chats
+func (m *Manager) Close() {
 	m.LeaveChat()
-	if m.listener != nil {
-		_ = m.listener.Close()
-	}
-
 	m.mu.Lock()
 	for _, pc := range m.conns {
 		_, _ = pc.conn.Write(protocol.EncodeBye())
@@ -269,14 +172,8 @@ func (m *Manager) Stop() {
 	}
 	m.mu.Unlock()
 }
-
-// bufConn là một net.Conn nhưng đọc qua bufio.Reader,
-// để không mất những byte reader đã đọc dư.
-type bufConn struct {
-	net.Conn
-	r *bufio.Reader
-}
-
-func (c *bufConn) Read(p []byte) (int, error) {
-	return c.r.Read(p)
+func (m *Manager) CurrentPeer() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.current
 }
