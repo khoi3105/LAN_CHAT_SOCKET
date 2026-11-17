@@ -49,7 +49,7 @@ func (m *Manager) HandleIncoming(name string, conn net.Conn, r *bufio.Reader) {
 	if isCurrent {
 		ui.PrintAsync("[System] %s đã kết nối chat với bạn.", name)
 	} else {
-		ui.PrintAsync("[System] %s đã kết nối (đang chờ, bạn đang chat với người khác).", name)
+		ui.PrintAsync("[System] %s đã kết nối trong nền.", name)
 	}
 	m.readLoop(pc, r)
 }
@@ -113,22 +113,37 @@ func (m *Manager) readLoop(pc *peerConn, r *bufio.Reader) {
 
 // ConnectAndChat initiates a direct TCP chat connection to a peer.
 func (m *Manager) ConnectAndChat(peer discovery.Peer) error {
+	m.mu.Lock()
+	pc, alreadyConnected := m.conns[peer.Name]
+
+	// case 1: already connected
+	if alreadyConnected {
+		m.current = peer.Name
+		unreadMessages := pc.unread
+		pc.unread = nil
+		m.mu.Unlock()
+
+		ui.PrintLine("[System] Đã chuyển sang chat với %s (%d tin chưa đọc):", peer.Name, len(unreadMessages))
+		for _, msg := range unreadMessages {
+			ui.PrintLine("[%s]: %s", peer.Name, msg)
+		}
+		return nil
+	}
+	m.mu.Unlock()
+
+	//case 2: not connected to any peer yet
 	conn, err := transport.Dial(peer.IP, peer.TCPPort, protocol.EncodeChatHandshake(m.localName))
 	if err != nil {
 		return err
 	}
-	pc := &peerConn{name: peer.Name, conn: conn}
-
+	newPC := &peerConn{name: peer.Name, conn: conn}
 	m.mu.Lock()
-	if old, ok := m.conns[peer.Name]; ok {
-		old.conn.Close()
-	}
-	m.conns[peer.Name] = pc
+	m.conns[peer.Name] = newPC
 	m.current = peer.Name
 	m.mu.Unlock()
 
 	ui.PrintLine("[System] Đã kết nối chat với %s.", peer.Name)
-	go m.readLoop(pc, bufio.NewReader(conn))
+	go m.readLoop(newPC, bufio.NewReader(conn))
 	return nil
 }
 
