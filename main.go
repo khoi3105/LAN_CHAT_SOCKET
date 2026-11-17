@@ -10,6 +10,8 @@ import (
 	"strings"
 	"syscall"
 
+	"path/filepath"
+
 	"lanchat/internal/chat"
 	"lanchat/internal/discovery"
 	"lanchat/internal/filetransfer"
@@ -36,27 +38,6 @@ func (a *appHandler) ListPeers() {
 	}
 }
 
-func (a *appHandler) StartChat(target string) {
-	peers := a.discoveryService.GetOnlinePeers()
-	var selected *discovery.Peer
-	for _, p := range peers {
-		if p.Name == target {
-			selected = &p
-			break
-		}
-	}
-
-	if selected == nil {
-		ui.PrintLine("[System] Không tìm thấy peer có tên: %s", target)
-		return
-	}
-
-	ui.PrintLine("[System] Đang kết nối tới %s (%s:%d)...", selected.Name, selected.IP, selected.TCPPort)
-	if err := a.chatManager.ConnectAndChat(*selected); err != nil {
-		ui.PrintLine("[Error] Không thể kết nối chat: %v", err)
-	}
-}
-
 func (a *appHandler) SendMessage(text string) {
 	if err := a.chatManager.SendMessage(text); err != nil {
 		ui.PrintLine("[Error] Gửi tin nhắn thất bại: %v", err)
@@ -65,9 +46,58 @@ func (a *appHandler) SendMessage(text string) {
 	ui.PrintReplacePrevLine("[%s]: %s", a.displayName, text)
 }
 
+// findPeer CHỈ tìm, không in, không kết nối
+func (a *appHandler) findPeer(name string) *discovery.Peer {
+	for _, p := range a.discoveryService.GetOnlinePeers() {
+		if p.Name == name {
+			return &p
+		}
+	}
+	return nil
+}
+
+func (a *appHandler) StartChat(target string) {
+	selected := a.findPeer(target)
+	if selected == nil {
+		ui.PrintLine("[System] Không tìm thấy peer có tên: %s", target)
+		return
+	}
+	ui.PrintLine("[System] Đang kết nối tới %s (%s:%d)...", selected.Name, selected.IP, selected.TCPPort)
+	if err := a.chatManager.ConnectAndChat(*selected); err != nil {
+		ui.PrintLine("[Error] Không thể kết nối tới: %v", err)
+	}
+}
+
 func (a *appHandler) SendFile(filePath string) {
-	// TODO: Kiểm tra peer hiện tại đang chat và gọi filetransfer.SendFile
-	ui.PrintLine("[System] Đang chuẩn bị gửi file: %s (chức năng đang hoàn thiện)", filePath)
+	// 1. Đang chat với ai?
+	name := a.chatManager.CurrentPeer()
+	if name == "" {
+		ui.PrintLine("[System] Bạn chưa chat với ai. Dùng /chat <tên> trước.")
+		return
+	}
+
+	// 2. Tra IP + port qua discovery
+	peer := a.findPeer(name)
+	if peer == nil {
+		ui.PrintLine("[Error] %s không còn online.", name)
+		return
+	}
+
+	// 3. Gửi trong goroutine để CLI vẫn chat được
+	p := *peer // copy ra biến riêng trước khi vào goroutine
+	go func() {
+		base := filepath.Base(filePath)
+		err := filetransfer.SendFile(p, filePath, func(pct float64) {
+			ui.PrintAsync("[File] Gửi %s %s", base, progressBar(pct))
+		})
+		if err != nil {
+			ui.PrintAsync("[Error] Gửi %s thất bại: %v", base, err)
+			return
+		}
+		ui.PrintAsync("[File] Đã gửi xong %s cho %s.", base, p.Name)
+	}()
+
+	ui.PrintLine("[System] Bắt đầu gửi %s cho %s...", filePath, name)
 }
 
 func (a *appHandler) LeaveChat() {
@@ -139,8 +169,8 @@ func main() {
 		OnFile: func(conn net.Conn, filename string, size int64) {
 			ui.PrintAsync("[File] Đang nhận file %s (%d bytes)...", filename, size)
 			go func() {
-				err := filetransfer.HandleIncomingFile(conn, filename, size, *downloadDir, func(pct float64) {
-					ui.PrintAsync("[File] Tiến độ %s: %.1f%%", filename, pct)
+				err := filetransfer.HandleIncoming(conn, filename, size, *downloadDir, func(pct float64) {
+					ui.PrintAsync("[File] Nhận %s %s", filename, progressBar(pct))
 				})
 				if err != nil {
 					ui.PrintAsync("[File] Error nhận file %s: %v", filename, err)
@@ -201,4 +231,20 @@ func main() {
 	discoverySvc.Stop()
 	tcpServer.Stop()
 	chatMgr.Close()
+}
+
+// progressBar(50) -> "[#####-----] 50%"
+func progressBar(pct float64) string {
+	if pct < 0 {
+		pct = 0
+	} else if pct > 100 {
+		pct = 100
+	}
+
+	filled := int(pct / 10)
+	return fmt.Sprintf("[%s%s] %.0f%%",
+		strings.Repeat("#", filled),
+		strings.Repeat("-", 10-filled),
+		pct,
+	)
 }
