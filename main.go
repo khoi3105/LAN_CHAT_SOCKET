@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -38,10 +39,28 @@ func (a *appHandler) ListPeers() {
 func (a *appHandler) StartChat(target string) {
 	peers := a.discoveryService.GetOnlinePeers()
 	var selected *discovery.Peer
-	for _, p := range peers {
-		if p.Name == target {
-			selected = &p
-			break
+
+	// Nếu target là số thứ tự thay vì tên thì nó sẽ vào đây
+	index, err := strconv.Atoi(target)
+	if err == nil {
+		if index >= 1 && index <= len(peers) {
+			selected = &peers[index-1]
+		}
+	}
+
+	// Ví dụ khi ấn /list:
+	// [1] Nhan
+	// [2] Khoi
+	// [3] Phat
+	// Nếu chọn /chat 1 => mình phải lấy index số 0
+
+	// Nếu không chọn theo số thứ tự thì tìm theo tên như bình thường
+	if selected == nil {
+		for _, p := range peers {
+			if p.Name == target {
+				selected = &p
+				break
+			}
 		}
 	}
 
