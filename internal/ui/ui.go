@@ -87,26 +87,27 @@ func PrintLine(format string, args ...any) {
 	msg := formatEOL(fmt.Sprintf(format, args...))
 	if rawMode {
 		fmt.Printf("\r\033[K%s\r\n", msg)
-	}else{
-        fmt.Printf("%s\n", msg)
-    }
+	} else {
+		fmt.Printf("%s\n", msg)
+	}
 }
+
 // Dùng để in tên người gửi trong chat của người gửi, tránh in ra 2 dòng
 // Ví dụ: Nhân gõ alo
 // Nó sẽ in 2 dòng:
 // /alo
 // [Nhan]: alo
-func PrintReplacePrevLine(format string, args ...any){
-    printMu.Lock()
-    defer printMu.Unlock()
+func PrintReplacePrevLine(format string, args ...any) {
+	printMu.Lock()
+	defer printMu.Unlock()
 
-    msg := formatEOL(fmt.Sprintf(format, args...))
-    if rawMode{
-        // \033[1A: nhảy lên 1 dòng | \r\033[K: về đầu dòng và xóa sạch "> alo"
-        fmt.Printf("\033[1A\r\033[K%s\r\n", msg)
-    }else{
-        fmt.Printf("%s\n", msg)
-    }
+	msg := formatEOL(fmt.Sprintf(format, args...))
+	if rawMode {
+		// \033[1A: nhảy lên 1 dòng | \r\033[K: về đầu dòng và xóa sạch "> alo"
+		fmt.Printf("\033[1A\r\033[K%s\r\n", msg)
+	} else {
+		fmt.Printf("%s\n", msg)
+	}
 }
 
 // PrintPromt() chỉ có nhiệm vụ vẽ dấu '>'
@@ -142,6 +143,12 @@ func startFallbackCLI(handler CommandHandler) {
 			}
 		}
 		printPrompt()
+	}
+
+	// Check lỗi nếu chat nhập quá dài, vượt quá buffer (64KB)
+	err := scanner.Err()
+	if err != nil {
+		PrintLine("\n[Error] Lỗi đọc dữ liệu đầu vào: %v", err)
 	}
 }
 
@@ -231,6 +238,16 @@ func StartCLI(handler CommandHandler) {
 	}
 }
 
+// Hàm cho lệnh /clear
+func ClearScreen(){
+	printMu.Lock()
+	defer printMu.Unlock()
+	fmt.Print("\033[H\033[2J\033[3J")
+}
+// \033[H : đưa con trỏ về hàng 1, cột 1 
+// \033[2J : Xóa toàn bộ nội dung hiển thị trên màn hình (nhưng lịch sử vẫn nằm trên scrollback)
+// \033[3J : Xóa luôn lịch sử scrollback như clear trên Linux.
+
 // handleCommand phân tích và điều phối câu lệnh. Trả về true nếu người dùng muốn thoát (/quit).
 func handleCommand(line string, handler CommandHandler) bool {
 	switch {
@@ -246,6 +263,9 @@ func handleCommand(line string, handler CommandHandler) bool {
 
 	case line == "/leave":
 		handler.LeaveChat()
+
+	case line == "/clear":
+		ClearScreen()
 
 	case line == "/chat" || strings.HasPrefix(line, "/chat "):
 		target := strings.TrimSpace(strings.TrimPrefix(line, "/chat"))
@@ -290,6 +310,7 @@ Danh sách các lệnh hỗ trợ:
   /leave                : Rời khỏi phiên chat hiện tại
   /status <online|away> : Cập nhật trạng thái hiển thị của bạn
   /help                 : Hiển thị hướng dẫn này
+  /clear                : Xóa sạch màn hình chat
   /quit                 : Thoát chương trình
 `
 	PrintLine("%s", helpText)

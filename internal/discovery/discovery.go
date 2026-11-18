@@ -7,7 +7,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
+	"sort"
 	"lanchat/internal/protocol"
 )
 
@@ -269,6 +269,11 @@ func (s *Service) GetOnlinePeers() []Peer {
 	for _, p := range s.peers {
 		result = append(result, p)
 	}
+
+	// Vì result đang là map (duyệt ngẫu nhiên) nên cần sort để cố định số thứ tự
+	sort.Slice(result, func(i, j int) bool{
+		return result[i].Name < result[j].Name
+	})
 	return result
 }
 
