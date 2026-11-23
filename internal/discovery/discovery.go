@@ -2,12 +2,15 @@ package discovery
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"net"
+	"sort"
 	"sync"
 	"syscall"
 	"time"
-	"sort"
+
 	"lanchat/internal/protocol"
 )
 
@@ -15,24 +18,42 @@ const discoveryPort = 9999
 
 // Peer represents a discovered peer on the local network
 type Peer struct {
-	Name     string
-	IP       string
-	TCPPort  int
-	Status   string // "online" or "away"
-	LastSeen time.Time
+	Name       string
+	IP         string
+	TCPPort    int
+	Status     string // "online" or "away"
+	LastSeen   time.Time
+	InstanceID string // ID phiên chạy của node (ngăn chặn loopback và phân biệt trùng tên)
+}
+
+// DisplayName returns Name#InstanceID if InstanceID is present, else Name.
+func (p Peer) DisplayName() string {
+	if p.InstanceID != "" {
+		return fmt.Sprintf("%s#%s", p.Name, p.InstanceID)
+	}
+	return p.Name
 }
 
 // Service manages UDP peer broadcasting, listening, and peer table expiration.
 type Service struct {
-	mu       sync.RWMutex
-	name     string
-	tcpPort  int
-	status   string
-	peers    map[string]Peer // key: Name
-	stopChan chan struct{}
+	mu         sync.RWMutex
+	name       string
+	tcpPort    int
+	status     string
+	instanceID string
+	peers      map[string]Peer // key: InstanceID (hoặc Name nếu bản cũ không có InstanceID)
+	stopChan   chan struct{}
 
 	onPeerJoin  func(p Peer)      // Callback khi phát hiện người mới online
 	onPeerLeave func(name string) // Callback khi có người offline
+}
+
+func generateInstanceID() string {
+	b := make([]byte, 2)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("%04x", time.Now().UnixNano()&0xffff)
+	}
+	return hex.EncodeToString(b)
 }
 
 // NewService creates a new discovery service instance.
@@ -41,11 +62,17 @@ func NewService(name string, tcpPort int, onJoin func(p Peer), onLeave func(name
 		name:        name,
 		tcpPort:     tcpPort,
 		status:      "online",
+		instanceID:  generateInstanceID(),
 		peers:       make(map[string]Peer),
 		stopChan:    make(chan struct{}),
 		onPeerJoin:  onJoin,
 		onPeerLeave: onLeave,
 	}
+}
+
+// InstanceID trả về chuỗi ID ngẫu nhiên của Service
+func (s *Service) InstanceID() string {
+	return s.instanceID
 }
 
 // getBroadcastTargets tìm tất cả địa chỉ broadcast khả dụng (cả toàn cầu 255.255.255.255 và từng card mạng con)
@@ -98,7 +125,7 @@ func (s *Service) broadcastLoop() {
 		currentStatus := s.status
 		s.mu.RUnlock()
 
-		msg := protocol.EncodeHello(s.name, s.tcpPort, currentStatus)
+		msg := protocol.EncodeHello(s.name, s.tcpPort, currentStatus, s.instanceID)
 		targets := s.getBroadcastTargets()
 
 		for _, target := range targets {
@@ -150,34 +177,49 @@ func (s *Service) listenLoop(conn *net.UDPConn) {
 
 		rawMsg := string(buf[:n])
 
-		// Giải mã gói tin HELLO|<name>|<tcp_port>|<status>
+		// Giải mã gói tin HELLO|<name>|<tcp_port>|<status>|[instance_id]
 		packet, err := protocol.DecodeHello(rawMsg)
 		if err != nil {
 			continue
 		}
 
-		// Lọc bỏ gói tin của chính mình
-		if packet.Name == s.name {
+		// 1. Lọc bỏ gói tin của chính mình
+		if packet.InstanceID != "" && packet.InstanceID == s.instanceID {
+			continue
+		}
+		if packet.InstanceID == "" && packet.Name == s.name {
 			continue
 		}
 
-		// Cập nhật vào danh bạ an toàn luồng
-		s.mu.Lock()
-		_, exists := s.peers[packet.Name]
-		p := Peer{
-			Name:     packet.Name,
-			IP:       remoteAddr.IP.String(), // Lấy IP thực của máy gửi
-			TCPPort:  packet.TCPPort,
-			Status:   packet.Status,
-			LastSeen: time.Now(),             // Cập nhật nhịp tim mới nhất
+		// 2. Dùng InstanceID làm key duy nhất để gom các gói từ nhiều card mạng của cùng 1 máy,
+		// đồng thời giữ riêng biệt nếu 2 máy khác nhau vô tình đặt trùng tên.
+		peerKey := packet.InstanceID
+		if peerKey == "" {
+			peerKey = packet.Name
 		}
-		s.peers[packet.Name] = p
+
+		s.mu.Lock()
+		existing, exists := s.peers[peerKey]
+		p := Peer{
+			Name:       packet.Name,
+			IP:         remoteAddr.IP.String(), // Lấy IP thực của máy gửi
+			TCPPort:    packet.TCPPort,
+			Status:     packet.Status,
+			LastSeen:   time.Now(), // Cập nhật nhịp tim mới nhất
+			InstanceID: packet.InstanceID,
+		}
+
+		// Multi-NIC: Nếu đã có IP LAN hợp lệ (không phải loopback 127.0.0.1) mà gói mới đến từ loopback, giữ IP LAN
+		if exists && existing.IP != "" && existing.IP != "127.0.0.1" && p.IP == "127.0.0.1" {
+			p.IP = existing.IP
+		}
+
+		s.peers[peerKey] = p
 		s.mu.Unlock()
 
 		// Nếu đây là peer mới:
 		if !exists {
 			// Bắn ngay 1 gói HELLO trực tiếp tới IP của người vừa tìm thấy (Unicast Reply)
-			// Vừa giúp người kia thấy mình ngay lập tức, vừa vượt qua bộ lọc tiết kiệm pin (broadcast filter) của Android!
 			go func(targetIP string) {
 				targetAddr, err := net.ResolveUDPAddr("udp4", fmt.Sprintf("%s:%d", targetIP, discoveryPort))
 				if err != nil {
@@ -187,7 +229,7 @@ func (s *Service) listenLoop(conn *net.UDPConn) {
 				curStatus := s.status
 				s.mu.RUnlock()
 
-				replyMsg := protocol.EncodeHello(s.name, s.tcpPort, curStatus)
+				replyMsg := protocol.EncodeHello(s.name, s.tcpPort, curStatus, s.instanceID)
 				rConn, err := net.DialUDP("udp4", nil, targetAddr)
 				if err == nil {
 					_ = rConn.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
@@ -217,7 +259,7 @@ func (s *Service) cleanupLoop() {
 			for key, peer := range s.peers {
 				if time.Since(peer.LastSeen) > 10*time.Second {
 					delete(s.peers, key)
-					expiredPeers = append(expiredPeers, peer.Name)
+					expiredPeers = append(expiredPeers, peer.DisplayName())
 				}
 			}
 			s.mu.Unlock()
@@ -260,7 +302,7 @@ func (s *Service) Start() error {
 	return nil
 }
 
-// GetOnlinePeers returns a slice of currently active peers.
+// GetOnlinePeers returns a slice of currently active peers sorted deterministically.
 func (s *Service) GetOnlinePeers() []Peer {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -270,11 +312,20 @@ func (s *Service) GetOnlinePeers() []Peer {
 		result = append(result, p)
 	}
 
-	// Vì result đang là map (duyệt ngẫu nhiên) nên cần sort để cố định số thứ tự
-	sort.Slice(result, func(i, j int) bool{
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].Name == result[j].Name {
+			return result[i].InstanceID < result[j].InstanceID
+		}
 		return result[i].Name < result[j].Name
 	})
 	return result
+}
+
+// SetTCPPort cập nhật cổng TCP thực tế đang lắng nghe
+func (s *Service) SetTCPPort(port int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tcpPort = port
 }
 
 // SetStatus updates the local peer's status ("online" / "away").

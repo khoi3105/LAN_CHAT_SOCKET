@@ -35,7 +35,7 @@ func (a *appHandler) ListPeers() {
 	}
 	ui.PrintLine("[System] Danh sách peer online:")
 	for i, p := range peers {
-		ui.PrintLine("  [%d] %s (%s:%d) [%s]", i+1, p.Name, p.IP, p.TCPPort, p.Status)
+		ui.PrintLine("  [%d] %s (%s:%d) [%s]", i+1, p.DisplayName(), p.IP, p.TCPPort, p.Status)
 	}
 }
 
@@ -43,27 +43,47 @@ func (a *appHandler) StartChat(target string) {
 	peers := a.discoveryService.GetOnlinePeers()
 	var selected *discovery.Peer
 
-	// Nếu target là số thứ tự thay vì tên thì nó sẽ vào đây
+	// 1. Nếu target là số thứ tự thay vì tên (ví dụ: /chat 1)
 	index, err := strconv.Atoi(target)
 	if err == nil {
 		if index >= 1 && index <= len(peers) {
 			selected = &peers[index-1]
+		} else {
+			ui.PrintLine("[System] Số thứ tự không hợp lệ (1-%d). Gõ /list để xem danh sách.", len(peers))
+			return
 		}
 	}
 
-	// Ví dụ khi ấn /list:
-	// [1] Nhan
-	// [2] Khoi
-	// [3] Phat
-	// Nếu chọn /chat 1 => mình phải lấy index số 0
-
-	// Nếu không chọn theo số thứ tự thì tìm theo tên như bình thường
+	// 2. Tìm theo DisplayName đầy đủ (ví dụ: /chat Bob#a1b2)
 	if selected == nil {
 		for _, p := range peers {
-			if p.Name == target {
-				selected = &p
+			if strings.EqualFold(p.DisplayName(), target) {
+				pCopy := p
+				selected = &pCopy
 				break
 			}
+		}
+	}
+
+	// 3. Tìm theo tên cơ bản (ví dụ: /chat Bob)
+	if selected == nil {
+		var matches []discovery.Peer
+		for _, p := range peers {
+			if strings.EqualFold(p.Name, target) {
+				matches = append(matches, p)
+			}
+		}
+
+		if len(matches) > 1 {
+			ui.PrintLine("[System] Phát hiện %d peer cùng tên '%s'. Vui lòng dùng /chat <số thứ tự> hoặc /chat <tên#id>:", len(matches), target)
+			for i, p := range peers {
+				if strings.EqualFold(p.Name, target) {
+					ui.PrintLine("  [%d] %s (%s:%d) [%s]", i+1, p.DisplayName(), p.IP, p.TCPPort, p.Status)
+				}
+			}
+			return
+		} else if len(matches) == 1 {
+			selected = &matches[0]
 		}
 	}
 
@@ -72,7 +92,7 @@ func (a *appHandler) StartChat(target string) {
 		return
 	}
 
-	ui.PrintLine("[System] Đang kết nối tới %s (%s:%d)...", selected.Name, selected.IP, selected.TCPPort)
+	ui.PrintLine("[System] Đang kết nối tới %s (%s:%d)...", selected.DisplayName(), selected.IP, selected.TCPPort)
 	if err := a.chatManager.ConnectAndChat(*selected); err != nil {
 		ui.PrintLine("[Error] Không thể kết nối chat: %v", err)
 	}
@@ -86,37 +106,29 @@ func (a *appHandler) SendMessage(text string) {
 	ui.PrintReplacePrevLine("[%s]: %s", a.displayName, text)
 }
 
-// findPeer CHỈ tìm, không in, không kết nối
-func (a *appHandler) findPeer(name string) *discovery.Peer {
+// findPeer tìm peer theo DisplayName (Bob#a1b2) hoặc theo Name cơ bản (Bob)
+func (a *appHandler) findPeer(target string) *discovery.Peer {
 	for _, p := range a.discoveryService.GetOnlinePeers() {
-		if p.Name == name {
-			return &p
+		if p.DisplayName() == target || p.Name == target {
+			pCopy := p
+			return &pCopy
 		}
 	}
 	return nil
 }
 
-// func (a *appHandler) StartChat(target string) {
-// 	selected := a.findPeer(target)
-// 	if selected == nil {
-// 		ui.PrintLine("[System] Không tìm thấy peer có tên: %s", target)
-// 		return
-// 	}
-// 	ui.PrintLine("[System] Đang kết nối tới %s (%s:%d)...", selected.Name, selected.IP, selected.TCPPort)
-// 	if err := a.chatManager.ConnectAndChat(*selected); err != nil {
-// 		ui.PrintLine("[Error] Không thể kết nối tới: %v", err)
-// 	}
-// }
-
 func (a *appHandler) SendFile(filePath string) {
+	// Gọt sạch dấu nháy kép / nháy đơn do kéo thả file trên Windows terminal
+	filePath = strings.Trim(filePath, "\"'")
+
 	// 1. Đang chat với ai?
 	name := a.chatManager.CurrentPeer()
 	if name == "" {
-		ui.PrintLine("[System] Bạn chưa chat với ai. Dùng /chat <tên> trước.")
+		ui.PrintLine("[System] Bạn chưa chat với ai. Dùng /chat <tên|số> trước.")
 		return
 	}
 
-	// 2. Tra IP + port qua discovery
+	// 2. Tra IP + port qua discovery bằng DisplayName
 	peer := a.findPeer(name)
 	if peer == nil {
 		ui.PrintLine("[Error] %s không còn online.", name)
@@ -134,7 +146,7 @@ func (a *appHandler) SendFile(filePath string) {
 			ui.PrintAsync("[Error] Gửi %s thất bại: %v", base, err)
 			return
 		}
-		ui.PrintAsync("[File] Đã gửi xong %s cho %s.", base, p.Name)
+		ui.PrintAsync("[File] Đã gửi xong %s cho %s.", base, p.DisplayName())
 	}()
 
 	ui.PrintLine("[System] Bắt đầu gửi %s cho %s...", filePath, name)
@@ -162,11 +174,9 @@ func main() {
 
 	// 1. Kiểm tra tham số đầu vào linh hoạt
 	displayName := strings.TrimSpace(*nameFlag)
-	// Cho phép gõ trực tiếp tên không cần cờ: ./lanchat_arm64 BobPhone
 	if displayName == "" && flag.NArg() > 0 {
 		displayName = strings.TrimSpace(flag.Arg(0))
 	}
-	// Nếu vẫn chưa có tên, hỏi trực tiếp người dùng trên màn hình
 	if displayName == "" {
 		fmt.Print("Nhập tên hiển thị của bạn (ví dụ: Bob): ")
 		scanner := bufio.NewScanner(os.Stdin)
@@ -190,20 +200,30 @@ func main() {
 		os.Exit(1)
 	}
 
-	fmt.Printf("=== Khởi động LAN Chat ===\n")
-	fmt.Printf("Tên: %s | TCP Port: %d | Thư mục nhận: %s\n", displayName, *portFlag, *downloadDir)
-	fmt.Println("Gõ /help để xem các lệnh hỗ trợ hoặc /quit để thoát.")
-
-	// 3. Khởi tạo Chat Manager (chỉ nhận callback tin nhắn text)
-	chatMgr := chat.NewManager(
+	// 3. Khởi động Discovery Service trước để lấy instanceID duy nhất
+	discoverySvc := discovery.NewService(
 		displayName,
+		*portFlag, // Tạm thời dùng portFlag, sau khi start TCP server nếu đổi port sẽ cập nhật
+		func(p discovery.Peer) {
+			ui.PrintAsync("[System] Phát hiện peer mới: %s (%s:%d) [%s]", p.DisplayName(), p.IP, p.TCPPort, p.Status)
+		},
+		func(name string) {
+			ui.PrintAsync("[System] Peer '%s' đã offline (hết thời gian chờ).", name)
+		},
+	)
+
+	localDisplayName := fmt.Sprintf("%s#%s", displayName, discoverySvc.InstanceID())
+
+	// 4. Khởi tạo Chat Manager
+	chatMgr := chat.NewManager(
+		localDisplayName,
 		func(sender, text string) {
 			ui.PrintAsync("[%s]: %s", sender, text)
 		},
 		nil,
 	)
 
-	// 4. Khởi tạo TCP Server qua transport
+	// 5. Khởi tạo TCP Server qua transport
 	tcpServer := transport.New(transport.Handlers{
 		OnChat: chatMgr.HandleIncoming,
 		OnFile: func(conn net.Conn, filename string, size int64) {
@@ -227,21 +247,14 @@ func main() {
 		os.Exit(1)
 	}
 	if actualPort != *portFlag {
-		fmt.Printf("[System] Cổng %d đang bận, tự động chuyển sang lắng nghe trên cổng TCP %d.\n", *portFlag,
-			actualPort)
+		discoverySvc.SetTCPPort(actualPort)
+		fmt.Printf("[System] Cổng %d đang bận, tự động chuyển sang lắng nghe trên cổng TCP %d.\n", *portFlag, actualPort)
 	}
 
-	// 5. Khởi động Discovery Service (với callback thông báo Peer Online / Offline)
-	discoverySvc := discovery.NewService(
-		displayName,
-		actualPort,
-		func(p discovery.Peer) {
-			ui.PrintAsync("[System] Phát hiện peer mới: %s (%s:%d) [%s]", p.Name, p.IP, p.TCPPort, p.Status)
-		},
-		func(name string) {
-			ui.PrintAsync("[System] Peer '%s' đã offline (hết thời gian chờ).", name)
-		},
-	)
+	fmt.Printf("=== Khởi động LAN Chat ===\n")
+	fmt.Printf("Tên: %s (ID: #%s) | TCP Port: %d | Thư mục nhận: %s\n", displayName, discoverySvc.InstanceID(), actualPort, *downloadDir)
+	fmt.Println("Gõ /help để xem các lệnh hỗ trợ hoặc /quit để thoát.")
+
 	if err := discoverySvc.Start(); err != nil {
 		fmt.Printf("Cảnh báo: Không thể khởi động UDP Discovery: %v\n", err)
 	}
@@ -260,7 +273,7 @@ func main() {
 
 	// 7. Chạy giao diện dòng lệnh (CLI Loop)
 	handler := &appHandler{
-		displayName:      displayName,
+		displayName:      localDisplayName,
 		discoveryService: discoverySvc,
 		chatManager:      chatMgr,
 		downloadDir:      *downloadDir,

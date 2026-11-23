@@ -20,7 +20,7 @@ type peerConn struct {
 type Manager struct {
 	mu            sync.Mutex
 	localName     string
-	conns         map[string]*peerConn // tên -> kết nối
+	conns         map[string]*peerConn // tên hiển thị (DisplayName) -> kết nối
 	current       string               // tên người đang chat cùng ("" = chưa chat với ai)
 	onMsgCallback func(sender, text string)
 }
@@ -42,7 +42,7 @@ func (m *Manager) HandleIncoming(name string, conn net.Conn, r *bufio.Reader) {
 	}
 	m.conns[name] = pc
 	if m.current == "" {
-		m.current = name // P5: người gọi đầu tiên thành đối tác
+		m.current = name // người gọi đầu tiên thành đối tác
 	}
 	isCurrent := m.current == name
 	m.mu.Unlock()
@@ -113,36 +113,38 @@ func (m *Manager) readLoop(pc *peerConn, r *bufio.Reader) {
 
 // ConnectAndChat initiates a direct TCP chat connection to a peer.
 func (m *Manager) ConnectAndChat(peer discovery.Peer) error {
+	peerName := peer.DisplayName()
+
 	m.mu.Lock()
-	pc, alreadyConnected := m.conns[peer.Name]
+	pc, alreadyConnected := m.conns[peerName]
 
 	// case 1: already connected
 	if alreadyConnected {
-		m.current = peer.Name
+		m.current = peerName
 		unreadMessages := pc.unread
 		pc.unread = nil
 		m.mu.Unlock()
 
-		ui.PrintLine("[System] Đã chuyển sang chat với %s (%d tin chưa đọc):", peer.Name, len(unreadMessages))
+		ui.PrintLine("[System] Đã chuyển sang chat với %s (%d tin chưa đọc):", peerName, len(unreadMessages))
 		for _, msg := range unreadMessages {
-			ui.PrintLine("[%s]: %s", peer.Name, msg)
+			ui.PrintLine("[%s]: %s", peerName, msg)
 		}
 		return nil
 	}
 	m.mu.Unlock()
 
-	//case 2: not connected to any peer yet
+	// case 2: not connected to any peer yet
 	conn, err := transport.Dial(peer.IP, peer.TCPPort, protocol.EncodeChatHandshake(m.localName))
 	if err != nil {
 		return err
 	}
-	newPC := &peerConn{name: peer.Name, conn: conn}
+	newPC := &peerConn{name: peerName, conn: conn}
 	m.mu.Lock()
-	m.conns[peer.Name] = newPC
-	m.current = peer.Name
+	m.conns[peerName] = newPC
+	m.current = peerName
 	m.mu.Unlock()
 
-	ui.PrintLine("[System] Đã kết nối chat với %s.", peer.Name)
+	ui.PrintLine("[System] Đã kết nối chat với %s.", peerName)
 	go m.readLoop(newPC, bufio.NewReader(conn))
 	return nil
 }
@@ -187,6 +189,7 @@ func (m *Manager) Close() {
 	}
 	m.mu.Unlock()
 }
+
 func (m *Manager) CurrentPeer() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()

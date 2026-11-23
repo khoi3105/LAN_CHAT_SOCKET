@@ -21,9 +21,10 @@ const (
 
 // HelloPacket represents a UDP presence broadcast message
 type HelloPacket struct { //Ex: [1] Alice (192.168.1.10:5000) [online]
-	Name    string
-	TCPPort int
-	Status  string // "online" or "away"
+	Name       string
+	TCPPort    int
+	Status     string // "online" or "away"
+	InstanceID string // ID phiên chạy ngắn (ngăn chặn loopback và phân biệt trùng tên)
 }
 
 // ChatMessage represents a decoded chat text message
@@ -45,28 +46,23 @@ var (
 )
 
 // EncodeHello encodes a UDP discovery broadcast packet.
-// Format: HELLO|<name>|<tcp_port>|<status>
-// Example: HELLO|Quan|5000|online
-func EncodeHello(name string, tcpPort int, status string) string {
-	// TODO: Dùng fmt.Sprintf để ghép chuỗi theo đúng định dạng "HELLO|<name>|<tcp_port>|<status>"
+// Format: HELLO|<name>|<tcp_port>|<status> hoặc HELLO|<name>|<tcp_port>|<status>|<instance_id>
+// Example: HELLO|Quan|5000|online|a1b2
+func EncodeHello(name string, tcpPort int, status string, instanceID ...string) string {
+	if len(instanceID) > 0 && instanceID[0] != "" {
+		return fmt.Sprintf("%s|%s|%d|%s|%s", TypeHello, name, tcpPort, status, instanceID[0])
+	}
 	return fmt.Sprintf("%s|%s|%d|%s", TypeHello, name, tcpPort, status)
 }
 
 // DecodeHello parses a raw UDP discovery packet string.
-// Returns an error if the format is invalid or message type is not HELLO.
+// Chấp nhận cả định dạng 4 phần (bản cũ) và 5 phần (kèm instance_id).
 func DecodeHello(raw string) (*HelloPacket, error) {
-	// TODO:
-	// 1. Dùng strings.TrimSpace loại bỏ khoảng trắng thừa / ký tự xuống dòng.
-	// 2. Tách chuỗi bằng strings.Split(raw, "|").
-	// 3. Kiểm tra số lượng phần tử (phải đủ 4 phần: HELLO, name, port, status).
-	// 4. Kiểm tra phần tử đầu tiên có phải TypeHello ("HELLO") không.
-	// 5. Chuyển đổi port từ chuỗi sang int bằng strconv.Atoi.
-	// 6. Trả về con trỏ *HelloPacket.
 	cleaned_string := strings.TrimSpace(raw)
 	parts_string := strings.Split(cleaned_string, "|")
 
-	if len(parts_string) != 4 {
-		return nil, ErrInvalidPacket // Ko đủ 4 phần => sai gói tin
+	if len(parts_string) < 4 {
+		return nil, ErrInvalidPacket // Ko đủ tối thiểu 4 phần => sai gói tin
 	}
 
 	if parts_string[0] != TypeHello {
@@ -78,11 +74,16 @@ func DecodeHello(raw string) (*HelloPacket, error) {
 		return nil, fmt.Errorf("%w: invalid port", ErrInvalidPacket)
 	}
 
-	return &HelloPacket{
+	pkt := &HelloPacket{
 		Name:    parts_string[1],
 		TCPPort: port_int,
 		Status:  parts_string[3],
-	}, nil
+	}
+	if len(parts_string) >= 5 {
+		pkt.InstanceID = parts_string[4]
+	}
+
+	return pkt, nil
 }
 
 // EncodeChatHandshake encodes the initial handshake line for a TCP chat stream.

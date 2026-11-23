@@ -36,6 +36,13 @@ func TestDecodeHello_Valid(t *testing.T) {
 			wantPort:   5001,
 			wantStatus: "away",
 		},
+		{
+			name:       "With InstanceID",
+			input:      "HELLO|Charlie|5002|online|a1b2",
+			wantName:   "Charlie",
+			wantPort:   5002,
+			wantStatus: "online",
+		},
 	}
 
 	for _, tt := range tests {
