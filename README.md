@@ -69,6 +69,7 @@ go run . -name Bob -port 5001
 | `/status <online\|away>` | Đổi trạng thái hiển thị                          |
 | `/help`                  | Xem hướng dẫn                                   |
 | `/quit`                  | Thoát (hoặc Ctrl+C / Ctrl+D)                    |
+| `/clear`                 | Xóa màn hình                    |
 
 Ví dụ:
 
@@ -88,7 +89,7 @@ Giao thức dạng văn bản, các trường cách nhau bằng dấu `|`:
 
 | Gói    | Giao thức | Cú pháp                                   | Ghi chú                                   |
 | ------ | --------- | ----------------------------------------- | ----------------------------------------- |
-| HELLO  | UDP       | `HELLO\|<name>\|<tcp_port>\|<status>`        | Broadcast mỗi 3 giây                       |
+| HELLO  | UDP       | `HELLO\|<name>\|<tcp_port>\|<status>\|<id>`| Broadcast mỗi 3 giây                       |
 | CHAT   | TCP       | `CHAT\|<sender_name>\n`                     | Dòng đầu tiên của kết nối chat             |
 | MSG    | TCP       | `MSG\|<byte_length>\|<utf8_text>`            | Độ dài tính bằng byte, không có `\n` cuối  |
 | FILE   | TCP       | `FILE\|<filename>\|<size>\n` + dữ liệu file  | Mỗi file một kết nối TCP riêng             |
